@@ -1,0 +1,266 @@
+
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Scanner Absensi QR TePro 68</title>
+  <script src="https://unpkg.com/html5-qrcode"></script>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      font-family: Arial, sans-serif;
+      background: #f3f5f8;
+      color: #172033;
+      margin: 0;
+      padding: 16px;
+    }
+    .wrap { max-width: 520px; margin: 15px auto; }
+    .card {
+      background: white;
+      border-radius: 16px;
+      padding: 18px;
+      margin-bottom: 15px;
+      box-shadow: 0 2px 12px #0000000d;
+    }
+    h2 { margin: 0 0 8px; }
+    label {
+      display: block;
+      font-weight: bold;
+      font-size: 14px;
+      margin: 14px 0 6px;
+    }
+    input, select, button {
+      width: 100%;
+      padding: 13px;
+      border-radius: 10px;
+      border: 1px solid #cbd5e1;
+      font-size: 16px;
+    }
+    button {
+      border: 0;
+      background: #17365d;
+      color: white;
+      font-weight: bold;
+      margin-top: 12px;
+      cursor: pointer;
+    }
+    button:disabled { opacity: .5; cursor: not-allowed; }
+    button.secondary { background: #e8edf4; color: #17365d; }
+    #reader { width: 100%; }
+    .muted { color: #64748b; font-size: 13px; line-height: 1.5; }
+    .result {
+      display: none;
+      padding: 14px;
+      border-radius: 10px;
+      margin-top: 12px;
+      line-height: 1.5;
+    }
+    .ok { background: #e7f6ee; border: 1px solid #85c9a3; }
+    .bad { background: #fdecec; border: 1px solid #e9a0a0; }
+    .warn { background: #fff6df; border: 1px solid #e6c66d; }
+  </style>
+</head>
+<body>
+<div class="wrap">
+
+  <div class="card">
+    <h2>Scanner Absensi QR</h2>
+    <div class="muted">TePro 68 · Panitia Check-in</div>
+
+    <label>PIN Scanner</label>
+    <input id="pin" type="password" placeholder="Masukkan PIN scanner">
+
+    <button id="loginBtn" onclick="login()">Masuk / Muat Petugas</button>
+
+    <label>Nama Petugas</label>
+    <select id="staff" disabled>
+      <option value="">Pilih petugas</option>
+    </select>
+  </div>
+
+  <div class="card">
+    <div id="reader"></div>
+
+    <div class="muted">
+      Arahkan QR Code peserta ke kamera. Pastikan izin kamera diberikan.
+    </div>
+
+    <button id="startBtn" onclick="startScan()" disabled>
+      Mulai Scan
+    </button>
+
+    <button class="secondary" onclick="stopScan()">
+      Hentikan Kamera
+    </button>
+
+    <div id="result" class="result"></div>
+  </div>
+
+</div>
+
+<script>
+const API_URL = "https://absensi-qr-tepro.sonny-kusuma.workers.dev/";
+
+let sessionToken = "";
+let scanner = null;
+let busy = false;
+let ready = false;
+
+function show(message, type) {
+  const el = document.getElementById("result");
+  el.className = "result " + type;
+  el.textContent = message;
+  el.style.display = "block";
+}
+
+async function apiRequest(data) {
+  const response = await fetch(API_URL, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json"
+    },
+    body: JSON.stringify(data)
+  });
+
+  if (!response.ok) {
+    throw new Error("Koneksi server gagal: " + response.status);
+  }
+
+  return await response.json();
+}
+
+async function login() {
+  const pin = document.getElementById("pin").value.trim();
+  const btn = document.getElementById("loginBtn");
+
+  if (!pin) {
+    show("Masukkan PIN scanner terlebih dahulu.", "warn");
+    return;
+  }
+
+  btn.disabled = true;
+  btn.textContent = "Menghubungkan...";
+
+  try {
+    const data = await apiRequest({
+      action: "login",
+      pin: pin
+    });
+
+    if (!data.ok) {
+      throw new Error(data.message || "Login gagal.");
+    }
+
+    sessionToken = data.session;
+
+    const select = document.getElementById("staff");
+    select.innerHTML = '<option value="">Pilih petugas</option>';
+
+    data.staff.forEach(name => {
+      const option = document.createElement("option");
+      option.value = name;
+      option.textContent = name;
+      select.appendChild(option);
+    });
+
+    select.disabled = false;
+    ready = true;
+    document.getElementById("startBtn").disabled = false;
+
+    show("Login berhasil. Silakan pilih nama petugas.", "ok");
+
+  } catch (error) {
+    sessionToken = "";
+    ready = false;
+    show(error.message, "bad");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "Masuk / Muat Petugas";
+  }
+}
+
+async function startScan() {
+  if (!ready || !sessionToken) {
+    show("Silakan login terlebih dahulu.", "warn");
+    return;
+  }
+
+  if (!document.getElementById("staff").value) {
+    show("Pilih nama petugas terlebih dahulu.", "warn");
+    return;
+  }
+
+  if (scanner) return;
+
+  scanner = new Html5Qrcode("reader");
+
+  try {
+    await scanner.start(
+      { facingMode: "environment" },
+      { fps: 10, qrbox: { width: 230, height: 230 } },
+      onScan
+    );
+
+    document.getElementById("startBtn").disabled = true;
+    show("Kamera aktif. Arahkan ke QR peserta.", "ok");
+
+  } catch (error) {
+    scanner = null;
+    show("Kamera gagal dibuka: " + error, "bad");
+  }
+}
+
+async function onScan(token) {
+  if (busy) return;
+
+  busy = true;
+
+  try {
+    if (scanner) await scanner.stop();
+
+    const data = await apiRequest({
+      action: "checkin",
+      session: sessionToken,
+      staff: document.getElementById("staff").value,
+      token: token
+    });
+
+    show(
+      (data.message || "Hasil scan diterima.") +
+      (data.name ? "\nNama: " + data.name : "") +
+      (data.id ? "\nID: " + data.id : "") +
+      (data.time ? "\nWaktu: " + data.time : ""),
+      data.ok ? "ok" :
+        data.code === "DUPLICATE" ? "warn" : "bad"
+    );
+
+  } catch (error) {
+    show("Gagal memproses QR: " + error.message, "bad");
+
+  } finally {
+    busy = false;
+
+    if (scanner) {
+      try { await scanner.clear(); } catch (e) {}
+      scanner = null;
+    }
+
+    document.getElementById("startBtn").disabled = false;
+  }
+}
+
+async function stopScan() {
+  if (scanner) {
+    try { await scanner.stop(); } catch (e) {}
+    try { await scanner.clear(); } catch (e) {}
+    scanner = null;
+  }
+
+  busy = false;
+  document.getElementById("startBtn").disabled = false;
+  show("Kamera dihentikan.", "warn");
+}
+</script>
+</body>
+</html>
